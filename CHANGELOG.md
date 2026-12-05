@@ -6,6 +6,10 @@ nach [SemVer](https://semver.org/lang/de/). Ein Release = Versions-Bump in
 
 ## [Unreleased]
 
+### Changed
+
+- `ci-python-uv.yml.example`: `astral-sh/setup-uv` v10.3.3 -> v10.4.0.
+
 ## [1.1.0] — 2026-11-12
 
 **Vor `--update` in Zielprojekten:** `gitleaks:allow`-Kommentare geben keinen
