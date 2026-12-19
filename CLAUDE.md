@@ -260,16 +260,19 @@ Kein Deploy — die Verteilung ist `./setup.sh` von Hand.
   aktualisiert statt dupliziert).
   **Das Heben selbst bleibt Handarbeit**, samt Prüfung der Breaking Changes
   übersprungener Major-Versionen gegen die tatsächliche Nutzung.
-  Zuletzt geschehen: 2026-12-05 (setup-uv v10.3.3 -> v10.4.0, nach Ablauf
-  des 7-Tage-Cooldowns; v10.4.1 und v10.4.2 lagen noch darin. Kein Breaking
-  Change für die Vorlage — `action.yml` bekommt nur den Opt-in-Input
-  `require-checksums` (Default `false`), die Vorlage nutzt nur
-  `enable-cache`). Zwei Verhaltensänderungen können Zielprojekte treffen:
-  Teil-Versionsangaben in `required-version` (`<=0.5`, `>0.5`, `==0.5`)
-  werden nach PEP 440 statt nach semver aufgelöst — also so, wie uv selbst
-  sie liest; und ein Download ganz ohne Prüfsumme bricht ab, statt still
-  durchzulaufen (nur mit eigenem `manifest-file` ohne Checksummen
-  erreichbar).
+  Zuletzt geschehen: 2026-12-19 (setup-uv v10.4.0 -> v10.4.2 und setup-node
+  v7.1.0 -> v7.2.0, beide jenseits des 7-Tage-Cooldowns). Kein Breaking
+  Change für die Vorlagen. setup-uv: `action.yml` ändert nur einen
+  Beschreibungstext; die Vorlage nutzt nur `enable-cache`. Neu ist, dass
+  `download-from-astral-mirror: false` jetzt auch das Versions-Manifest
+  direkt von GitHub holt statt vom Astral-Mirror (Default `true`, die
+  Vorlage setzt es nicht). setup-node: `action.yml` bekommt nur den
+  Opt-in-Input `allow-alpha` (Default `false`); die Vorlage nutzt
+  `node-version: 22`, `check-latest` und `cache`. Zwei Verhaltensänderungen
+  können Zielprojekte treffen: die Aliase `latest`/`current`/`node`
+  überspringen Vorabversionen und brechen ab, wenn es keine stabile gibt;
+  und an GitHub-Endpunkte geht der GitHub-Token statt des `mirror-token`
+  (nur mit eigenem `mirror` relevant).
 - Die Agenten-Tests im Selbsttest prüfen nur Struktur-Marker, nicht Verhalten
   — LLM-Ausgaben sind deterministisch nicht prüfbar.
 - `setup.sh --diff` erkennt Kern-Verfall nur, wenn es jemand ausführt.
