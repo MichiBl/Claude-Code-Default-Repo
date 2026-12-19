@@ -8,7 +8,8 @@ nach [SemVer](https://semver.org/lang/de/). Ein Release = Versions-Bump in
 
 ### Changed
 
-- `ci-python-uv.yml.example`: `astral-sh/setup-uv` v10.3.3 -> v10.4.0.
+- `ci-python-uv.yml.example`: `astral-sh/setup-uv` v10.3.3 -> v10.4.0 -> v10.4.2.
+- `ci-node.yml.example`: `actions/setup-node` v7.1.0 -> v7.2.0.
 
 ## [1.1.0] — 2026-11-12
 
