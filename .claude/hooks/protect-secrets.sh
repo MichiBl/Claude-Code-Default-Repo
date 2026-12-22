@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 #
-# protect-secrets.sh — generischer PreToolUse-Hook (matcher "Edit|Write"), der
+# protect-secrets.sh — generischer PreToolUse-Hook (matcher
+# "Edit|Write|NotebookEdit"), der
 # Schreibzugriffe von Claude auf .env-/Secret-Dateien blockt.
 #
 # Gegenstück zu den permissions.deny-Regeln in settings.json: die decken nur
@@ -12,7 +13,7 @@
 #   0 -> Tool-Call erlauben
 #   2 -> Tool-Call blockieren; stderr geht als Begründung an Claude zurück
 #
-# Wie die deny-Regeln Best-Effort: gefangen werden direkte Edit/Write-Aufrufe.
+# Wie die deny-Regeln Best-Effort: gefangen werden direkte Edit/Write/NotebookEdit-Aufrufe.
 # Indirekte Wege (z. B. Shell-Redirects) sieht dieser Hook nicht — die harten
 # Garantien liefern die Scan-Schichten (gitleaks, CI, Push Protection).
 
@@ -38,15 +39,17 @@ try:
 except Exception:
     print(""); sys.exit(0)
 ti = d.get("tool_input") or {}
-print(ti.get("file_path", "") if isinstance(ti, dict) else "")
+# NotebookEdit nennt den Pfad notebook_path.
+print((ti.get("file_path") or ti.get("notebook_path") or "") if isinstance(ti, dict) else "")
 ' 2>/dev/null || true)"
 else
-  # Fallback ohne Interpreter: erstes "file_path" aus dem Roh-JSON schneiden.
+  # Fallback ohne Interpreter: erstes "file_path"/"notebook_path" aus dem Roh-JSON schneiden.
   # Dekodiert keine JSON-Escapes (\" oder \uXXXX im Pfad) — für reale Pfade
   # reicht es, und ein eingeschränkt arbeitender Hook schlägt einen aus, der
   # gar nichts tut.
   FILE="$(printf '%s' "$STDIN_JSON" \
-    | sed -n 's/.*"file_path"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' \
+    | sed -n -e 's/.*"file_path"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' \
+             -e 's/.*"notebook_path"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' \
     | head -n 1)"
   {
     echo "⚠  protect-secrets: kein python3/python gefunden — Pfad-Extraktion läuft"
@@ -97,9 +100,10 @@ classify() {
   # gleicht die drei Aufzählungen (settings.json, dieser Hook, .gitignore)
   # gegeneinander ab — Ergänzungen gehören in alle drei.
   case "$base" in
-    .env|.env.*|*.pem|*.key|*.p12|*.pfx|id_rsa*|id_ed25519*) echo secret; return ;;
+    .env|.env.*|*.pem|*.key|*.p12|*.pfx|id_rsa*|id_ecdsa*|id_ed25519*) echo secret; return ;;
     credentials*.json|service-account*.json) echo secret; return ;;
-    .npmrc|.pypirc|.netrc) echo secret; return ;;
+    .npmrc|.pypirc|.netrc|.git-credentials|.envrc) echo secret; return ;;
+    *.tfvars|*.tfstate|*.tfstate.*) echo secret; return ;;
   esac
   case "$path" in
     secrets/*|*/secrets/*) echo secret; return ;;

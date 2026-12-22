@@ -125,7 +125,8 @@ Secret-Schutz (Defense in Depth, generisch eingerichtet):
    Garantien liefern die Schichten 1–4).
 1. Claude-Hook `.claude/hooks/secret-scan.sh` blockt commit/push mit Secrets.
 2. Git-Hooks `.githooks/pre-commit` und `pre-push` (gitleaks) blocken lokal
-   jeden Commit bzw. Push mit Secrets.
+   jeden Commit bzw. Push mit Secrets (aktiviert per
+   `bash .githooks/install.sh`, automatisch beim Session-Start).
 3. CI `.github/workflows/secret-scan.yml` ist der nicht überspringbare Backstop.
 4. GitHub Push Protection (im Repo aktivieren!) blockt serverseitig.
 Falsch-Positive: `.gitleaks.toml`-Allowlist, mit Begründungskommentar —

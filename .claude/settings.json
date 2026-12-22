@@ -34,7 +34,15 @@
       "Read(./.netrc)",
       "Read(./**/.netrc)",
       "Read(./**/id_rsa*)",
-      "Read(./**/id_ed25519*)"
+      "Read(./**/id_ed25519*)",
+      "Read(./**/id_ecdsa*)",
+      "Read(./.git-credentials)",
+      "Read(./**/.git-credentials)",
+      "Read(./.envrc)",
+      "Read(./**/.envrc)",
+      "Read(./**/*.tfvars)",
+      "Read(./**/*.tfstate)",
+      "Read(./**/*.tfstate.*)"
     ]
   },
   "hooks": {
@@ -60,7 +68,7 @@
         ]
       },
       {
-        "matcher": "Edit|Write",
+        "matcher": "Edit|Write|NotebookEdit",
         "hooks": [
           {
             "type": "command",

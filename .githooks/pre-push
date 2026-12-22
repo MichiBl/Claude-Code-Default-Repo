@@ -13,18 +13,56 @@
 # Skripten und `git push origin <branch>` mit abweichendem Upstream laufen alle
 # hier durch.
 #
+# Verwalteter Hook des Claude-Code-Default-Setups — Änderungen in .githooks/,
+# nicht in der Kopie unter .git/hooks/ (Aktivieren: bash .githooks/install.sh).
+#
 # Exit-Code-Vertrag (pre-push): 0 = Push erlauben, 1 = Push blockieren.
 # gitleaks fehlt -> Hinweis + exit 0 (CI ist Backstop), wie bei pre-commit.
 # Umgehbar mit `git push --no-verify` — die nicht überspringbare Schicht
 # bleibt die CI (secret-scan.yml) bzw. GitHub Push Protection.
 set -uo pipefail
 
-ZERO="0000000000000000000000000000000000000000"
+# Nur Nullen = "gibt es nicht". Ohne feste Länge: SHA-256-Repos haben 64
+# Zeichen; gegen 40 Nullen verglichen galt dort kein Branch als neu, der Range
+# war ungültig und der Scan entfiel still.
+is_zero() { case "$1" in *[!0]*) return 1 ;; *) return 0 ;; esac; }
 
 if ! command -v gitleaks >/dev/null 2>&1; then
   echo "ℹ gitleaks nicht installiert — pre-push-Secret-Scan übersprungen (CI erzwingt ihn trotzdem)."
   echo "  Installation: https://github.com/gitleaks/gitleaks#installing  (z. B. 'brew install gitleaks')"
   exit 0
+fi
+
+# Git ruft die Kopie in .git/hooks auf; die altert, wenn .githooks/ sich ändert.
+if [ -f .githooks/pre-push ] && ! cmp -s "$0" .githooks/pre-push; then
+  echo "⚠  pre-push: dieser Hook weicht von .githooks/pre-push ab — aktualisieren mit: bash .githooks/install.sh" >&2
+fi
+
+# Attribute aus .gitattributes ausblenden: `* -diff` oder `binary` macht eine Datei
+# im Diff zu "Binary files differ", und gitleaks sieht ihren Inhalt nicht. Der
+# leere Tree als Attribut-Quelle braucht Git >= 2.41; ältere ignorieren die
+# Variable — deshalb die Probe mit einer ungültigen Quelle und die Meldung.
+if GIT_ATTR_SOURCE=kein-ref git check-attr diff -- x >/dev/null 2>&1; then
+  if git grep --untracked -qE '(^|[[:space:]])(-diff|binary)([[:space:]]|$)' -- ':(glob)**/.gitattributes' 2>/dev/null; then
+    echo "⚠  pre-push: Git < 2.41 — per .gitattributes als -diff/binary markierte Dateien werden NICHT gescannt; die CI prüft sie." >&2
+  fi
+fi
+GIT_ATTR_SOURCE="$(git hash-object -t tree /dev/null)"; export GIT_ATTR_SOURCE
+
+# Merge-Commits zeigt `git log -p` ohne Zusatz gar nicht: was erst beim Auflösen
+# eines Konflikts entsteht, blieb ungescannt. --remerge-diff zeigt genau diese
+# Handarbeit und lässt saubere Merges leer; Git < 2.35 kennt es nicht, dort -m
+# (Diff gegen jeden Elternteil, also mehr als nötig).
+MERGE_OPT="--remerge-diff"
+git log -1 --remerge-diff --format= >/dev/null 2>&1 || MERGE_OPT="-m"
+
+# Als "schon veröffentlicht" zählt nur, was auf DIESEM Remote liegt. Mit allen
+# Remotes galt ein Commit aus dem privaten origin beim ersten Push auf ein
+# öffentliches Repo als geprüft. Bei einem Push auf eine nackte URL gibt es
+# keine Tracking-Refs — dann alles scannen.
+KNOWN=""
+if [ -n "${1:-}" ] && git config --get "remote.$1.url" >/dev/null 2>&1; then
+  KNOWN="--not --remotes=$1"
 fi
 
 # (Kein leeres Array: macOS-Bash 3.2 + set -u vertragen keine leere
@@ -35,23 +73,34 @@ CONFIG_OPT=""
 STATUS=0
 while read -r _local_ref local_sha _remote_ref remote_sha; do
   # Branch-Löschung: es geht nichts zum Remote, nichts zu scannen.
-  [ "$local_sha" = "$ZERO" ] && continue
+  is_zero "$local_sha" && continue
 
-  if [ "$remote_sha" = "$ZERO" ]; then
-    # Neuer Branch beim Remote: alles scannen, was noch auf keinem bekannten
-    # Remote-Branch liegt (statt der gesamten Historie — die wurde beim
-    # ersten Push bereits geprüft).
-    reachable="$(git rev-list -n 1 "$local_sha" --not --remotes -- 2>/dev/null || true)"
-    LOG_OPTS="$local_sha --not --remotes"
+  if is_zero "$remote_sha" || ! git cat-file -e "$remote_sha" 2>/dev/null; then
+    # Neuer Branch beim Remote: alles scannen, was dort noch auf keinem
+    # bekannten Branch liegt (statt der gesamten Historie — die wurde beim
+    # ersten Push bereits geprüft). Ebenso, wenn der Remote-Stand lokal fehlt
+    # (Force-Push ohne vorheriges Fetch): der Range remote..local ist dann
+    # nicht berechenbar, und der Scan entfiel still.
+    RANGE="$local_sha${KNOWN:+ $KNOWN}"
   else
-    reachable="$(git rev-list -n 1 "$remote_sha..$local_sha" -- 2>/dev/null || true)"
-    LOG_OPTS="$remote_sha..$local_sha"
+    RANGE="$remote_sha..$local_sha"
+  fi
+  # shellcheck disable=SC2086  # bewusst wortgetrennt: "<sha> --not --remotes=<name>"
+  if ! reachable="$(git rev-list -n 1 $RANGE -- 2>/dev/null)"; then
+    echo "✗ pre-push: Commit-Range '$RANGE' nicht berechenbar — ungescannt, deshalb blockiert."
+    STATUS=1
+    continue
   fi
   # Leerer Range (Remote hat schon alles): nichts zu tun.
   [ -z "$reachable" ] && continue
 
+  # Merges mit mehr als zwei Eltern lässt --remerge-diff aus.
+  LOG_OPTS="$MERGE_OPT $RANGE"
+  # shellcheck disable=SC2086
+  [ -z "$(git rev-list -n 1 --min-parents=3 $RANGE -- 2>/dev/null)" ] || LOG_OPTS="-m $RANGE"
+
   # --ignore-gitleaks-allow: siehe pre-commit — Freigaben nur per .gitleaks.toml.
-  if ! gitleaks git --no-banner --redact --ignore-gitleaks-allow ${CONFIG_OPT:+"$CONFIG_OPT"} --log-opts "$LOG_OPTS" .; then
+  if ! gitleaks git --no-banner --redact --ignore-gitleaks-allow ${CONFIG_OPT:+"$CONFIG_OPT"} --log-opts="$LOG_OPTS" .; then
     STATUS=1
   fi
 done

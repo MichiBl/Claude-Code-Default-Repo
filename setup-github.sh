@@ -133,6 +133,11 @@ for file in "$RULESET_DIR"/*.json; do
     continue
   fi
   # Zusätzliche Required Status Checks aus --check einfügen (dedupliziert).
+  # Der gitleaks-Check der Vorlage ist an GitHub Actions gebunden
+  # (integration_id 15368): sonst erfüllt ihn jeder, der mit Schreibrechten
+  # einen Commit-Status gleichen Namens setzt. --check-Namen bleiben ungebunden —
+  # sie können von einer anderen App stammen (z. B. Vercel), und eine falsche
+  # Bindung blockierte jeden Merge.
   payload="$(python3 - "$file" "${EXTRA_CHECKS[@]+"${EXTRA_CHECKS[@]}"}" <<'PYEOF'
 import json, sys
 

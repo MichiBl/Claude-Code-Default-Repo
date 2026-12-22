@@ -66,7 +66,7 @@ identical=0
 differs=0
 updated=0
 core_drift=0   # Kern-Dateien, die abweichen oder fehlen (Exit-Code von --diff)
-hooks_inert=0  # .githooks/pre-commit liegt da, ist aber nicht aktiviert
+hooks_inert=0  # .githooks/ liegt da, ist aber nicht nach .git/hooks installiert
 
 # is_core <dest_rel> -> 0 = Werkzeug-Kern (muss überall identisch sein).
 # Bewusst NICHT im Kern: .claude/settings.json (Projekte ergänzen eigene
@@ -148,40 +148,24 @@ report_orphans() {
 }
 
 # Zweiter Fall derselben Sorte: .githooks/pre-commit ist KERN und wird kopiert,
-# aber Git ruft ihn nur auf, wenn core.hooksPath darauf zeigt. Ohne das liegt die
+# aber Git ruft nur Hooks in .git/hooks auf. Ohne die Kopie dort liegt die
 # Secret-Schranke da und tut nichts — Schicht 2 der Defense-in-Depth fehlt still.
-# check_only=1 (für --diff) meldet nur; sonst wird die Verdrahtung gesetzt.
-git_hooks_path() { # git_hooks_path [check_only] -> 0 = aktiv/nichts zu tun, 1 = inaktiv
-  local check_only="${1:-0}" current
+# Die Arbeit macht .githooks/install.sh (dieselbe Datei nutzt session-start.sh).
+# check_only=1 (für --diff) meldet nur; sonst wird installiert.
+install_git_hooks() { # install_git_hooks [check_only] -> 0 = aktiv/nichts zu tun, 1 = inaktiv
+  local out rc=0
   [ -f "$TARGET/.githooks/pre-commit" ] || return 0
-  if ! git -C "$TARGET" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-    # Kein Befund, sondern ein noch nicht initialisiertes Projekt: hinweisen,
-    # aber nicht als Verfall werten (sonst ist --diff auf frischen Ordnern rot).
-    echo
-    echo "ℹ  Kein Git-Repo — .githooks/pre-commit bleibt inaktiv. Nach 'git init':"
-    echo "   git -C \"$TARGET\" config core.hooksPath .githooks"
-    return 0
+  if [ "${1:-0}" = "1" ]; then
+    out="$("$BASH" "$SRC/.githooks/install.sh" --check "$TARGET" 2>&1)" || rc=$?
+  else
+    out="$("$BASH" "$SRC/.githooks/install.sh" "$TARGET" 2>&1)" || rc=$?
   fi
-  current="$(git -C "$TARGET" config --get core.hooksPath 2>/dev/null || true)"
-  [ "$current" = ".githooks" ] && return 0
-  if [ -n "$current" ]; then
-    # Eigene Hook-Verdrahtung des Projekts nie überschreiben — nur melden.
-    echo
-    echo "⚠  core.hooksPath zeigt auf '$current', nicht auf .githooks."
-    echo "   .githooks/pre-commit (gitleaks) läuft dadurch NICHT. Unangetastet"
-    echo "   gelassen, weil das eine bewusste Projektentscheidung sein kann."
-    return 1
-  fi
-  if [ "$check_only" = "1" ]; then
-    echo
-    echo "⚠  core.hooksPath ist nicht gesetzt — .githooks/pre-commit (gitleaks)"
-    echo "   liegt im Repo, wird von Git aber nie aufgerufen."
-    echo "   Aktivieren mit: ./setup.sh --update $TARGET"
-    return 1
-  fi
-  git -C "$TARGET" config core.hooksPath .githooks
-  echo "  ✓  git core.hooksPath -> .githooks (Pre-Commit-Secret-Scan jetzt aktiv)"
-  return 0
+  [ -z "$out" ] || printf '\n%s\n' "$out"
+  # 3 = läuft noch über core.hooksPath: gemeldet, aber kein Verfall. Ein bereits
+  # aktiviertes core-drift.yml (PROJEKT) setzt den Wert selbst und bliebe sonst
+  # nach jedem --update dauerhaft rot.
+  if [ "$rc" -eq 0 ] || [ "$rc" -eq 3 ]; then return 0; fi
+  return 1
 }
 
 # dest_is_safe <dest_rel> -> 1, wenn ein Glied des Zielpfads ein Symlink ist.
@@ -203,6 +187,18 @@ dest_is_safe() {
 
 warn_symlink() {
   echo "  ⚠  übersprungen (Symlink im Zielpfad, wird nicht durchschrieben): $1"
+}
+
+# chmod folgt Symlinks wie cp — ein eingecheckter Link änderte sonst die Rechte
+# einer Datei außerhalb des Projekts.
+make_hooks_executable() {
+  local f
+  for f in "$TARGET/.claude/hooks/"*.sh "$TARGET/.githooks/pre-commit" \
+           "$TARGET/.githooks/pre-push" "$TARGET/.githooks/install.sh"; do
+    if [ -f "$f" ] && dest_is_safe "${f#"$TARGET/"}"; then
+      chmod +x "$f" 2>/dev/null || true
+    fi
+  done
 }
 
 update_file() {
@@ -329,15 +325,16 @@ if [ "$MODE" = "doctor" ]; then
       "brew install gitleaks   # sonst: https://github.com/gitleaks/gitleaks#installing"
   fi
 
-  # 2. core.hooksPath — ohne Verdrahtung liegen die .githooks nur herum.
+  # 2. .git/hooks — ohne Installation liegen die .githooks nur herum.
   if ! git -C "$TARGET" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
     doc_fail "kein Git-Repo — .githooks/pre-commit und pre-push laufen nie" \
-      "git -C \"$TARGET\" init && git -C \"$TARGET\" config core.hooksPath .githooks"
-  elif [ "$(git -C "$TARGET" config --get core.hooksPath 2>/dev/null || true)" = ".githooks" ]; then
-    doc_ok "core.hooksPath zeigt auf .githooks"
+      "git -C \"$TARGET\" init && ./setup.sh --update \"$TARGET\""
+  elif [ -f "$TARGET/.githooks/pre-commit" ] \
+      && "$BASH" "$SRC/.githooks/install.sh" --check "$TARGET" >/dev/null 2>&1; then
+    doc_ok "pre-commit/pre-push sind in .git/hooks installiert und aktuell"
   else
-    doc_fail "core.hooksPath zeigt nicht auf .githooks — pre-commit/pre-push laufen nie" \
-      "git -C \"$TARGET\" config core.hooksPath .githooks"
+    doc_fail "pre-commit/pre-push nicht (sicher) aktiv: fehlen in .git/hooks, sind veraltet oder core.hooksPath ist gesetzt" \
+      "./setup.sh --update \"$TARGET\"   # meldet den genauen Grund, falls es nicht reicht"
   fi
 
   # 3. Hook-Verdrahtung in settings.json — kopiert heißt nicht aktiv.
@@ -442,7 +439,7 @@ if [ "$MODE" = "diff" ]; then
   echo
   echo "Ergebnis: $identical identisch, $differs abweichend, $missing fehlend."
   echo "Version: Template $TEMPLATE_VERSION — Projekt $(cat "$TARGET/.claude/TEMPLATE_VERSION" 2>/dev/null || echo "unbekannt (nie gestempelt)")"
-  git_hooks_path 1 || hooks_inert=1
+  install_git_hooks 1 || hooks_inert=1
   # Verwaiste zählen bewusst NICHT als Verfall (Exit bleibt wie bisher):
   # sie können projekteigen sein, und ein roter Drift-Check dafür wäre Rauschen.
   report_orphans
@@ -461,7 +458,7 @@ if [ "$MODE" = "diff" ]; then
 fi
 
 if [ "$MODE" = "update" ]; then
-  chmod +x "$TARGET/.claude/hooks/"*.sh "$TARGET/.githooks/pre-commit" "$TARGET/.githooks/pre-push" 2>/dev/null || true
+  make_hooks_executable
   # --update bringt den Kern auf den Template-Stand — der Stempel wird also
   # immer nachgezogen (auch wenn 0 Dateien zu heben waren: identisch heißt
   # ebenfalls "auf diesem Stand").
@@ -469,7 +466,7 @@ if [ "$MODE" = "update" ]; then
   echo
   echo "Fertig: $updated Kern-Datei(en) aktualisiert, $identical bereits aktuell."
   echo "PROJEKT-Dateien (CLAUDE.md, settings.json, ci.yml, …) blieben unangetastet."
-  git_hooks_path || true
+  install_git_hooks || true
   warn_unwired_hooks
   report_orphans
   if [ "$updated" -gt 0 ]; then
@@ -480,19 +477,16 @@ if [ "$MODE" = "update" ]; then
 fi
 
 # Hooks ausführbar machen.
-chmod +x "$TARGET/.claude/hooks/"*.sh "$TARGET/.githooks/pre-commit" "$TARGET/.githooks/pre-push" 2>/dev/null || true
+make_hooks_executable
 
 # Kopier-Modus überschreibt nie — der Stempel folgt derselben Regel und wird
 # nur gesetzt, wenn er fehlt (sonst behauptete er einen Stand, den die
 # übersprungenen Dateien nicht haben müssen).
 [ -f "$TARGET/.claude/TEMPLATE_VERSION" ] || stamp_version
 
-# Git-Hooks aktivieren, wenn das Ziel ein Git-Repo ist. Über git_hooks_path
-# wie bei --update: früher setzte der Kopier-Modus core.hooksPath hart und
-# überschrieb damit eine bestehende Verdrahtung (z. B. .husky) — die
-# Projekt-Hooks liefen danach still nicht mehr.
-echo
-git_hooks_path || true
+# Git-Hooks aktivieren, wenn das Ziel ein Git-Repo ist. Eine bestehende
+# Verdrahtung des Projekts (z. B. .husky) bleibt dabei unangetastet.
+install_git_hooks || true
 
 # CI-Aktivierung: bei erkanntem Stack wird die passende Vorlage direkt als
 # ci.yml geschrieben (statt nur auf das Umbenennen hinzuweisen) — der Fehlmodus

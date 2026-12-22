@@ -35,7 +35,7 @@ tests/hook-selftest.sh      # das verbindliche Gate (siehe unten)
 .claude/hooks/              # die Schutz-Hooks — das eigentliche Produkt
 .claude/agents/             # Agenten der Feature-Pipeline
 .claude/skills/             # /feature, /fix, /bootstrap
-.githooks/                  # gitleaks bei jedem Commit (pre-commit) und Push (pre-push), auch ohne Claude
+.githooks/                  # gitleaks bei jedem Commit (pre-commit) und Push (pre-push), auch ohne Claude; install.sh aktiviert sie
 .github/workflows/          # *.yml aktiv; *.yml.example sind Vorlagen für Zielprojekte
 docs/requirements-status.md # Roadmap-Vorlage (wird mitkopiert)
 ```
@@ -163,7 +163,7 @@ Diese Befehle sind die verbindlichen Gates — CI, der Stop-Hook
 # install    — keiner nötig; optional: brew install gitleaks shellcheck
 ./tests/hook-selftest.sh                     # test (das Gate)
 shellcheck -s bash -S warning \
-  .claude/hooks/*.sh .githooks/pre-commit .githooks/pre-push \
+  .claude/hooks/*.sh .githooks/pre-commit .githooks/pre-push .githooks/install.sh \
   setup.sh setup-github.sh tests/hook-selftest.sh    # lint
 ./setup.sh --diff <zielprojekt>              # Kern-Verfall prüfen (Exit 1 = Verfall)
 ```
@@ -188,15 +188,20 @@ schützt, ist die Secret-Hygiene der Projekte, in die es kopiert wird:
 2. `.githooks/pre-commit` und `.githooks/pre-push` (gitleaks) blocken lokal
    jeden Commit bzw. Push — pre-push scannt die exakten Ranges aus dem
    Push-Protokoll und fängt so auch `--no-verify`-Commits, Aliasse und
-   Skript-Pushes. Beide brauchen `core.hooksPath=.githooks`, das
-   `session-start.sh` und `--update` setzen.
+   Skript-Pushes. Beide laufen als Kopie aus `.git/hooks`, die
+   `.githooks/install.sh` anlegt (aufgerufen von `session-start.sh` und
+   `setup.sh`). Bewusst NICHT per `core.hooksPath=.githooks`: damit führte
+   Git jeden Hook aus, den ein ausgecheckter fremder Branch mitbringt.
 3. CI `.github/workflows/secret-scan.yml` ist der nicht überspringbare Backstop.
 4. GitHub Push Protection (per `setup-github.sh` aktiviert).
 
 Alle Schichten schützen die Git-Historie bzw. direkte Tool-Zugriffe. Das
 **Auslesen** von Secrets zur Laufzeit über die Shell (`cat .env`, Upload per
 curl) deckt keine davon ab — dort ist die Grenze der Permission-Prompt von
-Claude Code. Zweites bewusstes Restrisiko: `core-drift.yml.example` führt in
+Claude Code. Die Claude-Hooks selbst laufen aus dem Arbeitsbaum: wer in einem
+ausgecheckten fremden Branch eine Claude-Session startet, führt dessen
+`.claude/hooks/` und dessen `.githooks/install.sh` aus. Fremde PRs deshalb erst
+lesen, dann dort Claude starten. Zweites bewusstes Restrisiko: `core-drift.yml.example` führt in
 Zielprojekten `setup.sh` aus einem frischen Klon dieses Repos aus — wer
 dieses Repo kompromittiert, erreicht deren CI (Mitigation: der Workflow läuft
 mit `contents: read`, ohne Secrets).
@@ -212,6 +217,11 @@ Bewusst NICHT gesperrt sind die Hooks selbst, `.claude/settings.json` und
 `secret-scan.yml` — Claude pflegt sie. Ein Agent (oder PR), der sie
 entschärft, hebelt die Schichten aus; sichtbar wird das nur im Diff-Review
 und, für KERN-Dateien, über `--diff`/`core-drift`.
+Dateien mit `-diff`/`binary` in `.gitattributes` und Merge-Commits sehen die
+Schichten nur, weil jeder Aufruf das ausdrücklich herstellt
+(`GIT_ATTR_SOURCE`, in der CI `.git/info/attributes`; `--remerge-diff`/`-m`) —
+ein neuer gitleaks-Aufruf braucht beides ebenfalls. Echte Binärdateien und
+Archive scannt gitleaks nicht.
 `.env.example` ist der bewusste blinde Fleck aller gitleaks-Schichten — dort
 dürfen NUR Platzhalter stehen. Deshalb ist es auch die einzige Datei, die
 `protect-secrets.sh` als editierbare Vorlage durchlässt.

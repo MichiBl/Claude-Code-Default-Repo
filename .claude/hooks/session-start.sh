@@ -12,7 +12,7 @@
 #     --ignore-scripts)
 #   * uv.lock + nicht-synctes Env           -> uv sync --locked
 #     (mit `--extra dev`, wenn pyproject.toml ein Dev-Extra definiert)
-#   * .githooks/pre-commit ohne core.hooksPath -> Verdrahtung setzen
+#   * .githooks/ vorhanden -> Hooks nach .git/hooks installieren/aktualisieren
 #
 # Blockiert NIE die Session: immer exit 0, Meldungen auf stderr.
 
@@ -96,16 +96,17 @@ if ! command -v gitleaks >/dev/null 2>&1; then
 fi
 
 # --- Git-Hooks verdrahten ---------------------------------------------------------
-# core.hooksPath lebt in .git/config und wird NICHT mitversioniert: nach jedem
-# frischen Klon liegt .githooks/pre-commit (gitleaks) im Repo, ohne dass Git ihn
-# je aufruft — Schicht 2 der Defense-in-Depth fehlt still, das Repo sieht aber
-# geschützt aus. Derselbe Fall wie fehlende node_modules: Zustand pro Klon, den
-# niemand von Hand nachziehen sollte.
-# Ein vom Projekt bewusst gesetzter anderer Wert bleibt unangetastet.
+# .git/hooks wird NICHT mitversioniert: nach jedem frischen Klon liegt
+# .githooks/pre-commit (gitleaks) im Repo, ohne dass Git ihn je aufruft —
+# Schicht 2 der Defense-in-Depth fehlt still, das Repo sieht aber geschützt aus.
+# Derselbe Fall wie fehlende node_modules: Zustand pro Klon, den niemand von
+# Hand nachziehen sollte. Eine eigene Hook-Wahl des Projekts bleibt unangetastet
+# und wird nur gemeldet; ist alles aktuell, schweigt install.sh.
 if [ -f .githooks/pre-commit ] && git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-  if [ -z "$(git config --get core.hooksPath 2>/dev/null || true)" ]; then
-    git config core.hooksPath .githooks \
-      && echo "session-start: core.hooksPath -> .githooks (Pre-Commit-Secret-Scan aktiviert)." >&2
+  if [ -f .githooks/install.sh ]; then
+    bash .githooks/install.sh >&2 || true
+  else
+    echo "session-start: .githooks/install.sh fehlt — Git-Hooks NICHT aktiviert; es tragen secret-scan.sh und die CI (setup.sh --update ergänzt die Datei)." >&2
   fi
 fi
 

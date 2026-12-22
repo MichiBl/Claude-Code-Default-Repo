@@ -6,6 +6,42 @@ nach [SemVer](https://semver.org/lang/de/). Ein Release = Versions-Bump in
 
 ## [Unreleased]
 
+**Vor `--update` in Zielprojekten:**
+
+- Eigene Hooks in `.githooks/` (z. B. `commit-msg`) ruft Git nicht mehr auf —
+  nach `.git/hooks/` kopieren. `install.sh` benennt sie.
+- PROJEKT-Dateien von Hand nachziehen: in `.claude/settings.json` den Matcher
+  `Edit|Write|NotebookEdit` und die neuen deny-Regeln, in `.gitignore` die neuen
+  Muster, in `.github/rulesets/main-schutz.json` die `integration_id`. Ein schon
+  importiertes Ruleset ändert `setup-github.sh` nicht — dort die Quelle des
+  Checks in den GitHub-Settings auf „GitHub Actions" stellen.
+- Der CI-Scan sieht jetzt Merge-Commits und `-diff`/`binary`-Dateien. Er kann
+  deshalb Funde in alter Historie melden, die bisher unsichtbar waren.
+
+### Security
+
+- Git-Hooks laufen als Kopie aus `.git/hooks` (neu: `.githooks/install.sh`)
+  statt über `core.hooksPath=.githooks`. Damit führte Git jeden Hook aus dem
+  Arbeitsbaum aus: ein PR mit `.githooks/post-checkout` lief beim bloßen
+  Auschecken. Bestehende Klone stellen `session-start.sh` und `--update` um.
+- `secret-scan.yml`: eine `.gitleaksignore`, die im PR ein Symlink ist, wird
+  nicht mehr durchschrieben. Auf das gitleaks-Binary gerichtet, leerte sie den
+  Scanner, und das harte Gate endete ohne Scan grün.
+- Alle gitleaks-Schichten blenden `.gitattributes` aus. `* -diff` oder `binary`
+  machte Dateien für jeden Scan unsichtbar. Lokal braucht das Git >= 2.41;
+  ältere melden die Lücke.
+- `pre-push`, `secret-scan.sh` und `secret-scan.yml` scannen Merge-Commits. Ein
+  erst beim Auflösen eines Konflikts eingefügtes Secret blieb unbemerkt.
+- `pre-push` übersprang den Scan still bei: Force-Push über einen lokal
+  unbekannten Remote-Stand, Erst-Push auf einen zweiten Remote, neuen Branches
+  in SHA-256-Repos. Ein nicht berechenbarer Range blockiert jetzt.
+- `protect-secrets.sh` greift auch bei `NotebookEdit`. Neue Muster in allen drei
+  Listen: `id_ecdsa*`, `.git-credentials`, `.envrc`, `*.tfvars`, `*.tfstate`.
+- `setup.sh`: `chmod +x` wirkt nicht mehr durch Symlinks auf Dateien außerhalb
+  des Projekts.
+- `main-schutz.json`: der gitleaks-Check ist an GitHub Actions gebunden
+  (`integration_id`). Vorher erfüllte ihn jeder Commit-Status gleichen Namens.
+
 ### Changed
 
 - `ci-python-uv.yml.example`: `astral-sh/setup-uv` v10.3.3 -> v10.4.0 -> v10.4.2.
