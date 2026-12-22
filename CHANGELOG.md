@@ -6,6 +6,8 @@ nach [SemVer](https://semver.org/lang/de/). Ein Release = Versions-Bump in
 
 ## [Unreleased]
 
+## [1.2.0] — 2026-12-22
+
 **Vor `--update` in Zielprojekten:**
 
 - Eigene Hooks in `.githooks/` (z. B. `commit-msg`) ruft Git nicht mehr auf —
@@ -15,6 +17,12 @@ nach [SemVer](https://semver.org/lang/de/). Ein Release = Versions-Bump in
   Muster, in `.github/rulesets/main-schutz.json` die `integration_id`. Ein schon
   importiertes Ruleset ändert `setup-github.sh` nicht — dort die Quelle des
   Checks in den GitHub-Settings auf „GitHub Actions" stellen.
+- Eine schon aktivierte `core-drift.yml` setzt noch `core.hooksPath`. Sie läuft
+  weiter, meldet das aber bei jedem Lauf; den Schritt aus
+  `core-drift.yml.example` übernehmen.
+- Claude kann `.envrc` und `*.tfvars` nach `--update` nicht mehr bearbeiten,
+  auch wenn ein Projekt sie ohne Secrets nutzt. Lesesperre und `.gitignore`
+  greifen erst mit den nachgezogenen PROJEKT-Dateien.
 - Der CI-Scan sieht jetzt Merge-Commits und `-diff`/`binary`-Dateien. Er kann
   deshalb Funde in alter Historie melden, die bisher unsichtbar waren.
 
