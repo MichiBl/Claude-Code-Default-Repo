@@ -8,6 +8,7 @@
 #   * secret-scan.sh      -> blockt commit mit gestagtem Secret (exit 2)
 #   * .githooks/pre-commit-> blockt gestagtes Secret lokal (exit 1)
 #   * .githooks/pre-push  -> blockt Secrets in den Push-Ranges (exit 1)
+#   * .githooks/install.sh-> installiert beide nach .git/hooks, sonst nichts
 #   * session-start.sh    -> installiert Deps, blockiert die Session NIE (exit 0)
 #   * setup.sh            -> aktiviert ci.yml nach Stack, überschreibt nie
 #   * Agenten-Regeln      -> Struktur-Check: tragende Abschnitte/Regeln der
@@ -118,6 +119,24 @@ git_t() { # git mit Wegwerf-Identität (Fixtures haben keine globale Config)
   git -c user.email=selftest@invalid -c user.name=selftest "$@"
 }
 
+run_block() { # run_block < workflow — erster run:-Block, um seine Einrückung gekürzt
+  # So, wie Actions ihn an bash übergibt. Endet an der ersten weniger
+  # eingerückten Zeile.
+  local in_block=0 ind="" line
+  while IFS= read -r line; do
+    if [ "$in_block" -eq 0 ]; then
+      case "$line" in *"run: |"*) in_block=1 ;; esac
+      continue
+    fi
+    [ -n "$ind" ] || [ -z "$line" ] || ind="${line%%[! ]*}"
+    case "$line" in
+      "") echo ;;
+      "$ind"*) echo "${line#"$ind"}" ;;
+      *) break ;;
+    esac
+  done
+}
+
 # uv-Stub: bildet ein Projekt-Env OHNE Gate-Tools nach, während ein global
 # installiertes ruff/pytest im PATH liegt. `uv run --no-sync python -m …`
 # scheitert (Tool fehlt im Env), `uv run --no-sync <tool>` gelingt (globales
@@ -167,6 +186,22 @@ check ".gitleaks.toml wird geblockt"       2 "$(hook_exit "$PS" "$(payload_write
 # .gitleaksignore ist der zweite Hebel derselben Sorte: ein Fingerprint dort
 # gibt einen Fund genauso frei wie ein Allowlist-Eintrag.
 check ".gitleaksignore wird geblockt"      2 "$(hook_exit "$PS" "$(payload_write /proj/.gitleaksignore)")"
+
+check "SSH-Key (id_ecdsa) wird geblockt"   2 "$(hook_exit "$PS" "$(payload_write /proj/id_ecdsa)")"
+check ".git-credentials wird geblockt"     2 "$(hook_exit "$PS" "$(payload_write /proj/.git-credentials)")"
+check ".envrc wird geblockt"               2 "$(hook_exit "$PS" "$(payload_write /proj/.envrc)")"
+check "Terraform-Variablen (*.tfvars) werden geblockt" 2 "$(hook_exit "$PS" "$(payload_write /proj/prod.tfvars)")"
+check "Terraform-State-Backup wird geblockt" 2 "$(hook_exit "$PS" "$(payload_write /proj/terraform.tfstate.backup)")"
+# NotebookEdit schreibt ebenfalls, nennt den Pfad aber notebook_path — und
+# braucht den Matcher in settings.json, sonst läuft der Hook dafür nie.
+NB='{"tool_input":{"notebook_path":"/proj/secrets/analyse.ipynb"}}'
+check "NotebookEdit auf secrets/ wird geblockt" 2 "$(hook_exit "$PS" "$NB")"
+check "NotebookEdit auf normales Notebook bleibt erlaubt" 0 \
+  "$(hook_exit "$PS" '{"tool_input":{"notebook_path":"/proj/analyse.ipynb"}}')"
+rc=0; grep -q '"matcher": "Edit|Write|NotebookEdit"' "$ROOT/.claude/settings.json" || rc=1
+check "settings.json ruft protect-secrets.sh auch für NotebookEdit auf" 0 "$rc"
+hook_run_nopy "$TMP" "$PS" "$NB"
+check "ohne python3: NotebookEdit auf secrets/ wird geblockt" 2 "$RC"
 
 # Ohne Interpreter muss der Hook weiter blocken UND es sagen — vorher fiel er
 # hier lautlos mit exit 0 durch.
@@ -412,6 +447,87 @@ if command -v gitleaks >/dev/null 2>&1; then
   printf 'refs/heads/main %s refs/heads/main %s\n' "$OK_SHA" "$Z40" \
     | (cd "$PUSHOK" && bash "$PP" origin dummy-url) >/dev/null 2>&1 || rc=$?
   check "pre-push lässt sauberen Push durch" 0 "$rc"
+
+  # .gitattributes: `* -diff` macht jede Datei zu "Binary files differ" — alle
+  # Schichten sahen den Inhalt nicht mehr. Üblich für generierte Dateien, also
+  # auch ohne Absicht ein blinder Fleck.
+  ATTR="$(mkfix scanattr)"
+  echo '* -diff' > "$ATTR/.gitattributes"
+  git -C "$ATTR" add .gitattributes
+  git_t -C "$ATTR" commit -q -m init
+  printf 'aws_access_key_id = %s\n' "$AWS_FAKE" > "$ATTR/config.txt"
+  git -C "$ATTR" add config.txt
+  check "secret-scan.sh sieht -diff-Dateien" 2 \
+    "$(hook_exit_in "$ATTR" "$SS" "$(payload_bash 'git commit -m test')")"
+  rc=0; (cd "$ATTR" && bash "$ROOT/.githooks/pre-commit") >/dev/null 2>&1 || rc=$?
+  check "pre-commit sieht -diff-Dateien" 1 "$rc"
+  git_t -C "$ATTR" commit -q -m leak
+  push_rc() { # push_rc <repo> <remote_sha> — pre-push für HEAD, Exit auf stdout
+    local r=0
+    printf 'refs/heads/main %s refs/heads/main %s\n' "$(git -C "$1" rev-parse HEAD)" "$2" \
+      | (cd "$1" && bash "$PP" origin dummy-url) >/dev/null 2>&1 || r=$?
+    echo "$r"
+  }
+  check "pre-push sieht -diff-Dateien" 1 "$(push_rc "$ATTR" "$Z40")"
+  check "secret-scan.sh sieht -diff-Dateien beim Push" 2 \
+    "$(hook_exit_in "$ATTR" "$SS" "$(payload_bash 'git push')")"
+
+  # Merge-Commits: `git log -p` zeigt sie nicht. Ein Secret, das erst beim
+  # Auflösen des Konflikts entsteht, kam an pre-push und CI vorbei.
+  mkmerge() { # mkmerge <name> <inhalt-der-konfliktlösung> — Pfad auf stdout
+    local m; m="$(mkfix "$1")"
+    echo basis > "$m/f.txt"; git -C "$m" add f.txt; git_t -C "$m" commit -q -m basis
+    git -C "$m" checkout -q -b seite; echo seite > "$m/f.txt"; git_t -C "$m" commit -q -am seite
+    git -C "$m" checkout -q -; echo haupt > "$m/f.txt"; git_t -C "$m" commit -q -am haupt
+    git_t -C "$m" merge -q seite >/dev/null 2>&1 || true
+    printf '%s\n' "$2" > "$m/f.txt"; git -C "$m" add f.txt; git_t -C "$m" commit -q -m merge
+    echo "$m"
+  }
+  MERGE="$(mkmerge scanmerge "aws_access_key_id = $AWS_FAKE")"
+  check "pre-push sieht ein Secret aus der Konfliktlösung" 1 "$(push_rc "$MERGE" "$Z40")"
+  check "secret-scan.sh sieht ein Secret aus der Konfliktlösung" 2 \
+    "$(hook_exit_in "$MERGE" "$SS" "$(payload_bash 'git push')")"
+  MERGEOK="$(mkmerge scanmergeok "beides")"
+  check "pre-push lässt sauberen Konflikt-Merge durch" 0 "$(push_rc "$MERGEOK" "$Z40")"
+  # Die Konfliktzeile im --remerge-diff-Kopf darf gitleaks nicht aus dem Tritt
+  # bringen: Commits, die im Log NACH dem Merge stehen, müssen gescannt werden.
+  OLDLEAK="$(mkfix scanmergeold)"
+  printf 'aws_access_key_id = %s\n' "$AWS_FAKE" > "$OLDLEAK/config.txt"; echo basis > "$OLDLEAK/f.txt"
+  git -C "$OLDLEAK" add .; git_t -C "$OLDLEAK" commit -q -m leak
+  git -C "$OLDLEAK" rm -q config.txt; git_t -C "$OLDLEAK" commit -q -m weg
+  git -C "$OLDLEAK" checkout -q -b seite; git -C "$OLDLEAK" rm -q f.txt; git_t -C "$OLDLEAK" commit -q -m loeschen
+  git -C "$OLDLEAK" checkout -q -; echo haupt > "$OLDLEAK/f.txt"; git_t -C "$OLDLEAK" commit -q -am haupt
+  git_t -C "$OLDLEAK" merge -q seite >/dev/null 2>&1 || true
+  git -C "$OLDLEAK" add f.txt; git_t -C "$OLDLEAK" commit -q -m merge
+  check "pre-push scannt hinter einem Konflikt-Merge weiter" 1 "$(push_rc "$OLDLEAK" "$Z40")"
+  # Mehr als zwei Eltern: --remerge-diff zeigt dort nichts, es greift -m.
+  OCTO="$(mkfix scanocto)"
+  echo a > "$OCTO/a"; git -C "$OCTO" add a; git_t -C "$OCTO" commit -q -m basis
+  for b in b1 b2; do
+    git -C "$OCTO" checkout -q -b "$b"; echo "$b" > "$OCTO/$b"; git -C "$OCTO" add "$b"
+    git_t -C "$OCTO" commit -q -m "$b"; git -C "$OCTO" checkout -q -
+  done
+  echo c > "$OCTO/c"; git -C "$OCTO" add c; git_t -C "$OCTO" commit -q -m c
+  OCTO_TREE="$(printf 'aws_access_key_id = %s\n' "$AWS_FAKE" > "$OCTO/k"; git -C "$OCTO" add k; git -C "$OCTO" write-tree)"
+  OCTO_SHA="$(git_t -C "$OCTO" commit-tree "$OCTO_TREE" -p HEAD -p b1 -p b2 -m octopus)"
+  git -C "$OCTO" reset -q --hard "$OCTO_SHA"
+  check "pre-push sieht ein Secret aus einem Merge mit drei Eltern" 1 "$(push_rc "$OCTO" "$Z40")"
+
+  # CI-Gate: derselbe run:-Block mit echtem gitleaks gegen einen PR-Checkout.
+  # Ohne die Attribut-Sperre und die Merge-Option blieben beide Fälle grün.
+  CIG="$TMP/ci-gate.sh"
+  sed -n '/name: Run gitleaks/,$p' "$ROOT/.github/workflows/secret-scan.yml" | run_block > "$CIG"
+  mkdir -p "$TMP/ci-gate-tmp"
+  ci_rc() { # ci_rc <repo> — Scan-Step gegen das Repo, Exit auf stdout
+    local r=0
+    git -C "$1" update-ref refs/remotes/origin/main "$(git -C "$1" rev-list --max-parents=0 HEAD | tail -n 1)"
+    (cd "$1" && env RUNNER_TEMP="$TMP/ci-gate-tmp" BASE_REF=main bash -e "$CIG") >/dev/null 2>&1 || r=$?
+    echo "$r"
+  }
+  check "CI-Gate sieht -diff-Dateien" 1 "$(ci_rc "$ATTR")"
+  check "CI-Gate sieht ein Secret aus der Konfliktlösung" 1 "$(ci_rc "$MERGE")"
+  check "CI-Gate sieht ein Secret aus einem Merge mit drei Eltern" 1 "$(ci_rc "$OCTO")"
+  check "CI-Gate lässt sauberen Konflikt-Merge durch" 0 "$(ci_rc "$MERGEOK")"
 else
   skip "gitleaks nicht installiert — Scan-Tests übersprungen (CI führt sie aus)."
 fi
@@ -423,6 +539,50 @@ out="$(printf 'refs/heads/main 1111111111111111111111111111111111111111 refs/hea
   | env -i PATH="$NOPY_BIN" bash "$ROOT/.githooks/pre-push" origin dummy-url 2>&1)" || rc=$?
 check "pre-push ohne gitleaks winkt durch (exit 0)" 0 "$rc"
 check_contains "pre-push ohne gitleaks nennt den CI-Backstop" "CI erzwingt ihn trotzdem" "$out"
+
+# Stilles Überspringen: der Hook hielt den Range für leer und rief den Scanner
+# gar nicht auf. Der Stub meldet bei JEDEM Aufruf einen Fund und braucht deshalb
+# kein echtes gitleaks. Blockiert der Hook, ohne ihn aufzurufen, liefert
+# push_stub 3 — sonst sähe "blind blockiert" aus wie "gescannt".
+echo "== .githooks/pre-push: kein stilles Überspringen =="
+GLSTUB_BIN="$TMP/glstub-bin"; mkdir -p "$GLSTUB_BIN"
+printf '#!/usr/bin/env bash\necho Stub-Fund\nexit 1\n' > "$GLSTUB_BIN/gitleaks"; chmod +x "$GLSTUB_BIN/gitleaks"
+push_stub() { # push_stub <repo> <remote> <local_sha> <remote_sha> — Exit auf stdout
+  local r=0 o
+  o="$(printf 'refs/heads/main %s refs/heads/main %s\n' "$3" "$4" \
+    | (cd "$1" && env PATH="$GLSTUB_BIN:$PATH" bash "$ROOT/.githooks/pre-push" "$2" dummy-url) 2>&1)" || r=$?
+  case "$r:$o" in 1:*Stub-Fund*|0:*) ;; *) r=3 ;; esac
+  echo "$r"
+}
+NULL40="0000000000000000000000000000000000000000"
+d="$(mkfix push-still)"
+echo x > "$d/x"; git -C "$d" add x; git_t -C "$d" commit -q -m init
+sha="$(git -C "$d" rev-parse HEAD)"
+git -C "$d" remote add origin dummy-url; git -C "$d" remote add public dummy-url2
+git -C "$d" update-ref refs/remotes/origin/main "$sha"
+check "Force-Push über einen lokal unbekannten Remote-Stand wird gescannt" 1 \
+  "$(git -C "$d" update-ref -d refs/remotes/origin/main; push_stub "$d" origin "$sha" 1111111111111111111111111111111111111111)"
+git -C "$d" update-ref refs/remotes/origin/main "$sha"
+check "Erst-Push auf einen zweiten Remote wird gescannt, auch wenn origin alles hat" 1 \
+  "$(push_stub "$d" public "$sha" "$NULL40")"
+check "Push auf eine nackte URL wird vollständig gescannt" 1 \
+  "$(push_stub "$d" https://example.invalid/r.git "$sha" "$NULL40")"
+check "neuer Branch ohne neue Commits auf demselben Remote: nichts zu scannen" 0 \
+  "$(push_stub "$d" origin "$sha" "$NULL40")"
+check "nicht berechenbarer Range blockiert, statt durchzuwinken" 3 \
+  "$(push_stub "$d" origin 2222222222222222222222222222222222222222 "$NULL40")"
+d="$TMP/push-sha256"; mkdir -p "$d"
+if git -C "$d" init -q --object-format=sha256 2>/dev/null; then
+  echo x > "$d/x"; git -C "$d" add x; git_t -C "$d" commit -q -m init
+  check "SHA-256-Repo: neuer Branch wird gescannt" 1 \
+    "$(push_stub "$d" origin "$(git -C "$d" rev-parse HEAD)" "${NULL40}000000000000000000000000")"
+  # Löschen: hier zählt die Nullen-Prüfung allein — mit fester Länge 40 galt
+  # der Range als nicht berechenbar, und das Löschen wurde blockiert.
+  check "SHA-256-Repo: Branch-Löschung geht durch" 0 \
+    "$(push_stub "$d" origin "${NULL40}000000000000000000000000" "$(git -C "$d" rev-parse HEAD)")"
+else
+  skip "git ohne SHA-256-Unterstützung — Test übersprungen (CI führt ihn aus)."
+fi
 
 # --- session-start.sh ------------------------------------------------------------
 echo "== session-start.sh =="
@@ -483,15 +643,22 @@ env PATH="$NPMSTUB_BIN:$PATH" NPM_LOG="$TMP/npm.log" CLAUDE_PROJECT_DIR="$d" \
   bash "$SST" >/dev/null 2>&1 </dev/null || true
 check_absent "mit Lockfile: npm ci behält die Install-Skripte" "--ignore-scripts" "$(cat "$TMP/npm.log")"
 
-# core.hooksPath steht in .git/config und wird nicht mitversioniert — nach jedem
-# frischen Klon muss der Hook sich selbst verdrahten, sonst läuft der
-# Pre-Commit-Secret-Scan nie.
+# .git/hooks wird nicht mitversioniert — nach jedem frischen Klon muss der Hook
+# sich selbst verdrahten, sonst läuft der Pre-Commit-Secret-Scan nie.
 d="$(mkfix ss-hookspath)"
-mkdir -p "$d/.githooks"; touch "$d/.githooks/pre-commit"
+cp -R "$ROOT/.githooks" "$d/.githooks"
 hook_run_in "$d" "$SST"
-check "session-start blockiert nie (hooksPath-Zweig)" 0 "$RC"
-rc=0; [ "$(git -C "$d" config --get core.hooksPath)" = ".githooks" ] || rc=1
-check "session-start verdrahtet core.hooksPath im frischen Klon" 0 "$rc"
+check "session-start blockiert nie (Git-Hook-Zweig)" 0 "$RC"
+rc=0; { [ -x "$d/.git/hooks/pre-commit" ] && [ -x "$d/.git/hooks/pre-push" ]; } || rc=1
+check "session-start installiert pre-commit und pre-push im frischen Klon" 0 "$rc"
+rc=0; [ -z "$(git -C "$d" config --get core.hooksPath || true)" ] || rc=1
+check "session-start setzt core.hooksPath nicht mehr" 0 "$rc"
+hook_run_in "$d" "$SST"
+check_absent "session-start schweigt, wenn die Hooks aktuell sind" ".git/hooks" "$ERR"
+rm -f "$d/.githooks/install.sh"
+hook_run_in "$d" "$SST"
+check_contains "session-start meldet ein fehlendes install.sh" "NICHT aktiviert" "$ERR"
+cp "$ROOT/.githooks/install.sh" "$d/.githooks/install.sh"
 
 git -C "$d" config core.hooksPath .myhooks
 hook_run_in "$d" "$SST"
@@ -500,8 +667,59 @@ check "session-start überschreibt eigene hooksPath-Wahl nicht" 0 "$rc"
 
 d="$(mkfix ss-ohne-githooks)"
 hook_run_in "$d" "$SST"
+rc=0; [ ! -e "$d/.git/hooks/pre-commit" ] || rc=1
+check "ohne .githooks/pre-commit wird nichts installiert" 0 "$rc"
+
+# --- .githooks/install.sh ---------------------------------------------------------
+echo "== .githooks/install.sh =="
+INST="$ROOT/.githooks/install.sh"
+
+# Der Grund für die Kopie: mit core.hooksPath=.githooks führte Git beim bloßen
+# Auschecken eines fremden Branches dessen post-checkout aus. Ausgangslage ist
+# die alte Verdrahtung, damit der Test auch die Umstellung belegt.
+d="$(mkfix inst-fremd)"
+cp -R "$ROOT/.githooks" "$d/.githooks"
+git -C "$d" add .; git_t -C "$d" commit -q -m init
+git -C "$d" checkout -q -b fremd
+printf '#!/bin/sh\ntouch "%s/fremder-hook-lief"\n' "$TMP" > "$d/.githooks/post-checkout"
+chmod +x "$d/.githooks/post-checkout"
+git -C "$d" add .; git_t -C "$d" commit -q -m fremd
+git -C "$d" checkout -q -
+git -C "$d" config core.hooksPath .githooks
+rc=0; bash "$INST" --check "$d" >/dev/null 2>&1 || rc=$?
+check "--check erkennt die alte Verdrahtung über core.hooksPath" 3 "$rc"
+rc=0; bash "$INST" "$d" >/dev/null 2>&1 || rc=$?
+check "install.sh stellt core.hooksPath=.githooks um" 0 "$rc"
 rc=0; [ -z "$(git -C "$d" config --get core.hooksPath || true)" ] || rc=1
-check "ohne .githooks/pre-commit wird nichts gesetzt" 0 "$rc"
+check "core.hooksPath ist danach entfernt" 0 "$rc"
+git -C "$d" checkout -q fremd 2>/dev/null
+rc=0; [ ! -e "$TMP/fremder-hook-lief" ] || rc=1
+check "Auschecken eines fremden Branches führt dessen Hook nicht aus" 0 "$rc"
+out="$(bash "$INST" "$d" 2>&1)"
+check_contains "weitere Hooks in .githooks/ werden als inaktiv gemeldet" "post-checkout wird von Git NICHT aufgerufen" "$out"
+rc=0; [ ! -e "$d/.git/hooks/post-checkout" ] || rc=1
+check "weitere Hooks werden nie automatisch installiert" 0 "$rc"
+
+# Veraltete Kopie: erkennen, melden (Hook selbst), nachziehen.
+echo "# neuer Stand" >> "$d/.githooks/pre-commit"
+rc=0; bash "$INST" --check "$d" >/dev/null 2>&1 || rc=$?
+check "--check erkennt eine veraltete Kopie" 1 "$rc"
+out="$(cd "$d" && env PATH="$GLSTUB_BIN:$PATH" .git/hooks/pre-commit 2>&1)" || true
+check_contains "der veraltete Hook meldet sich selbst" "weicht von .githooks/pre-commit ab" "$out"
+bash "$INST" "$d" >/dev/null 2>&1
+rc=0; cmp -s "$d/.githooks/pre-commit" "$d/.git/hooks/pre-commit" || rc=1
+check "install.sh zieht die Kopie nach" 0 "$rc"
+
+# Ein eigener Hook des Projekts in .git/hooks bleibt stehen — gemeldet, weil
+# der Scan dann nicht läuft.
+d="$(mkfix inst-eigen)"
+cp -R "$ROOT/.githooks" "$d/.githooks"
+mkdir -p "$d/.git/hooks"; echo "# eigener Hook" > "$d/.git/hooks/pre-commit"
+rc=0; out="$(bash "$INST" "$d" 2>&1)" || rc=$?
+check "eigener Hook in .git/hooks -> Exit 1" 1 "$rc"
+check_contains "eigener Hook wird gemeldet" "nicht überschrieben" "$out"
+rc=0; grep -qx "# eigener Hook" "$d/.git/hooks/pre-commit" || rc=1
+check "eigener Hook wird nicht überschrieben" 0 "$rc"
 
 # Ohne gitleaks muss der Session-Start warnen (nie blockieren) — sonst fällt
 # das Fehlen der lokalen Secret-Schichten erst beim ersten Commit auf.
@@ -659,6 +877,10 @@ out="$(bash "$ROOT/setup.sh" --update "$d" 2>&1)" || true
 rc=0; grep -qx "fremd" "$TMP/sym-outside-hook" || rc=1
 check "--update überschreibt nicht durch einen Symlink" 0 "$rc"
 check_contains "--update meldet den Symlink" "Symlink" "$out"
+# chmod folgt Symlinks ebenso: der Link machte eine Datei außerhalb des
+# Projekts ausführbar.
+rc=0; [ ! -x "$TMP/sym-outside-hook" ] || rc=1
+check "chmod wirkt nicht durch einen Symlink" 0 "$rc"
 
 # --- setup.sh: --diff / --update (Werkzeug-Kern) ------------------------------------
 # Der Kern (Agents/Skills/Hooks) muss in allen Projekten identisch sein;
@@ -781,18 +1003,27 @@ out="$(bash "$ROOT/setup.sh" --update "$d" 2>&1)"
 check_contains "--update warnt vor nicht verdrahtetem Hook" "protect-secrets.sh" "$out"
 check_contains "--update nennt settings.json als Ursache" "settings.json" "$out"
 
-# .githooks/pre-commit wird kopiert, läuft aber nur bei gesetztem core.hooksPath.
+# .githooks/pre-commit wird kopiert, läuft aber erst als Kopie in .git/hooks.
 # Ohne das fehlt Schicht 2 der Defense-in-Depth still.
 d="$TMP/sync-hookspath"; mkdir -p "$d"; git_t init -q "$d" 2>/dev/null || git -C "$d" init -q
 run_setup "$d"
-git -C "$d" config --unset core.hooksPath 2>/dev/null || true
+rm -f "$d/.git/hooks/pre-commit" "$d/.git/hooks/pre-push"
 out="$(bash "$ROOT/setup.sh" --diff "$d" 2>&1)"; rc=$?
 check "--diff meldet inaktiven pre-commit-Hook (Exit 1)" 1 "$rc"
-check_contains "--diff nennt core.hooksPath" "core.hooksPath" "$out"
+check_contains "--diff nennt den fehlenden Hook" ".git/hooks/pre-commit fehlt" "$out"
 
 bash "$ROOT/setup.sh" --update "$d" >/dev/null 2>&1
-rc=0; [ "$(git -C "$d" config --get core.hooksPath)" = ".githooks" ] || rc=1
-check "--update aktiviert core.hooksPath" 0 "$rc"
+rc=0; { [ -x "$d/.git/hooks/pre-commit" ] && [ -x "$d/.git/hooks/pre-push" ]; } || rc=1
+check "--update installiert die Git-Hooks" 0 "$rc"
+
+# Die alte Verdrahtung ist ein Befund für Menschen (--doctor), aber kein
+# Kern-Verfall: ein bereits aktiviertes core-drift.yml setzt sie selbst.
+git -C "$d" config core.hooksPath .githooks
+out="$(bash "$ROOT/setup.sh" --diff "$d" 2>&1)"; rc=$?
+check "--diff wertet core.hooksPath=.githooks nicht als Verfall" 0 "$rc"
+check_contains "--diff meldet core.hooksPath=.githooks trotzdem" "zeigt noch auf .githooks" "$out"
+out="$(bash "$ROOT/setup.sh" --doctor "$d" 2>&1)" || true
+check_contains "--doctor wertet core.hooksPath=.githooks als Befund" "pre-commit/pre-push nicht (sicher) aktiv" "$out"
 
 # Eine eigene Hook-Verdrahtung des Projekts ist eine bewusste Entscheidung und
 # darf nicht überschrieben werden.
@@ -973,7 +1204,8 @@ check "jeder Pin trägt einen Versionskommentar" 0 "$rc"
 # nur im Hook gelandet. Der Abgleich läuft über eine Kanon-Liste.
 echo "== Secret-Muster in allen drei Schichten =="
 rc=0
-for needle in .env .pem .key .p12 .pfx id_rsa id_ed25519 credentials service-account .npmrc .pypirc .netrc; do
+for needle in .env .pem .key .p12 .pfx id_rsa id_ed25519 id_ecdsa credentials service-account .npmrc .pypirc .netrc \
+              .git-credentials .envrc .tfvars .tfstate; do
   for f in .claude/settings.json .claude/hooks/protect-secrets.sh .gitignore; do
     if ! grep -qF -- "$needle" "$ROOT/$f"; then
       echo "      ✗ '$needle' fehlt in $f"; rc=1
@@ -1035,6 +1267,27 @@ grep -q 'git show "origin/${BASE_REF}:.gitleaksignore"' "$WF1" || rc=1
 grep -q 'useDefault = true' "$WF1" || rc=1
 check "secret-scan.yml: kein Freigeben per gitleaks:allow, .gitleaksignore oder PR-Config" 0 "$rc"
 
+# Ist .gitleaksignore im PR ein Symlink, schrieb die Umleitung in dessen Ziel:
+# auf das gitleaks-Binary gerichtet, war der Scanner danach leer und der Step
+# grün. Der Stub meldet immer einen Fund — der Step muss also rot enden.
+d="$(mkfix ci-symlink)"
+echo x > "$d/x"; git -C "$d" add x; git_t -C "$d" commit -q -m init
+git -C "$d" update-ref refs/remotes/origin/main HEAD
+SYM_BIN="$TMP/ci-symlink-bin"; mkdir -p "$SYM_BIN"
+cp "$GLSTUB_BIN/gitleaks" "$SYM_BIN/gitleaks"
+ln -s "$SYM_BIN/gitleaks" "$d/.gitleaksignore"
+sed -n '/name: Run gitleaks/,$p' "$WF1" | run_block > "$TMP/ci-symlink.sh"
+rc=0; [ -s "$TMP/ci-symlink.sh" ] || rc=1
+check "CI-Gate: run:-Block gefunden" 0 "$rc"
+rc=0
+(cd "$d" && env PATH="$SYM_BIN:$PATH" RUNNER_TEMP="$TMP" BASE_REF=main bash -e "$TMP/ci-symlink.sh") >/dev/null 2>&1 || rc=$?
+check "CI-Gate: .gitleaksignore als Symlink schaltet den Scanner nicht ab" 1 "$rc"
+
+# Ohne integration_id erfüllt jeder Commit-Status mit passendem Namen den
+# Pflicht-Check — gesetzt von jedem mit Schreibrechten. 15368 = GitHub Actions.
+rc=0; grep -q '"context": "gitleaks (hard gate)", "integration_id": 15368' "$ROOT/.github/rulesets/main-schutz.json" || rc=1
+check "Ruleset bindet den gitleaks-Check an GitHub Actions" 0 "$rc"
+
 # core-drift führt setup.sh aus einem fremden Repo aus. Ein in .git/config
 # abgelegter GITHUB_TOKEN wäre für diesen Code lesbar.
 rc=0
@@ -1083,22 +1336,8 @@ dbot_days="$(sed -n 's/^[[:space:]]*default-days:[[:space:]]*\([0-9][0-9]*\).*/\
 rc=0; { [ -n "$pc_days" ] && [ "$pc_days" = "$dbot_days" ]; } || rc=1
 check "Pin-Check-Cooldown = dependabot.yml (${pc_days:-?} / ${dbot_days:-?} Tage)" 0 "$rc"
 
-# run:-Block ausschneiden und um seine Einrückung kürzen — so, wie Actions
-# ihn an bash übergibt. Er endet an der ersten weniger eingerückten Zeile.
 PC_SCRIPT="$TMP/pin-check.sh"
-in_block=0; ind=""
-while IFS= read -r line; do
-  if [ "$in_block" -eq 0 ]; then
-    case "$line" in *"run: |"*) in_block=1 ;; esac
-    continue
-  fi
-  [ -n "$ind" ] || [ -z "$line" ] || ind="${line%%[! ]*}"
-  case "$line" in
-    "") echo ;;
-    "$ind"*) echo "${line#"$ind"}" ;;
-    *) break ;;
-  esac
-done < "$PCW" > "$PC_SCRIPT"
+run_block < "$PCW" > "$PC_SCRIPT"
 
 h40() { local s="$1$1$1$1$1$1$1$1$1$1"; printf '%s' "$s$s$s$s"; }
 

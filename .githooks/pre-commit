@@ -4,8 +4,11 @@
 # jemals das Remote erreichen (der stärkste Ort, ein Leak zu stoppen: ein
 # Secret in der Historie ist kompromittiert, auch wenn es später entfernt wird).
 #
+# Verwalteter Hook des Claude-Code-Default-Setups — Änderungen in .githooks/,
+# nicht in der Kopie unter .git/hooks/.
+#
 # Aktivieren (einmal pro Klon):
-#     git config core.hooksPath .githooks
+#     bash .githooks/install.sh
 # (Node-Projekte: als "prepare"-Script in package.json hinterlegen, dann
 # passiert das automatisch bei `npm install`.)
 #
@@ -19,6 +22,22 @@ if ! command -v gitleaks >/dev/null 2>&1; then
   echo "  Installation: https://github.com/gitleaks/gitleaks#installing  (z. B. 'brew install gitleaks')"
   exit 0
 fi
+
+# Git ruft die Kopie in .git/hooks auf; die altert, wenn .githooks/ sich ändert.
+if [ -f .githooks/pre-commit ] && ! cmp -s "$0" .githooks/pre-commit; then
+  echo "⚠  pre-commit: dieser Hook weicht von .githooks/pre-commit ab — aktualisieren mit: bash .githooks/install.sh" >&2
+fi
+
+# Attribute aus .gitattributes ausblenden: `* -diff` oder `binary` macht eine Datei
+# im Diff zu "Binary files differ", und gitleaks sieht ihren Inhalt nicht. Der
+# leere Tree als Attribut-Quelle braucht Git >= 2.41; ältere ignorieren die
+# Variable — deshalb die Probe mit einer ungültigen Quelle und die Meldung.
+if GIT_ATTR_SOURCE=kein-ref git check-attr diff -- x >/dev/null 2>&1; then
+  if git grep --untracked -qE '(^|[[:space:]])(-diff|binary)([[:space:]]|$)' -- ':(glob)**/.gitattributes' 2>/dev/null; then
+    echo "⚠  pre-commit: Git < 2.41 — per .gitattributes als -diff/binary markierte Dateien werden NICHT gescannt; die CI prüft sie." >&2
+  fi
+fi
+GIT_ATTR_SOURCE="$(git hash-object -t tree /dev/null)"; export GIT_ATTR_SOURCE
 
 # (Kein leeres Array: macOS-Bash 3.2 + set -u vertragen keine leere
 # Array-Expansion.)

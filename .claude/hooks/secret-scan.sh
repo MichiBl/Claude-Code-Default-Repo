@@ -100,6 +100,21 @@ CONFIG_OPT=""
 # geblockter Agent als erstes findet. Freigaben laufen allein über
 # .gitleaks.toml, und die bearbeitet nur der Mensch (protect-secrets.sh).
 
+# Attribute aus .gitattributes ausblenden: `* -diff` oder `binary` macht eine Datei
+# im Diff zu "Binary files differ", und gitleaks sieht ihren Inhalt nicht. Der
+# leere Tree als Attribut-Quelle braucht Git >= 2.41; ältere ignorieren die
+# Variable — deshalb die Probe mit einer ungültigen Quelle und die Meldung.
+if GIT_ATTR_SOURCE=kein-ref git check-attr diff -- x >/dev/null 2>&1; then
+  if git grep --untracked -qE '(^|[[:space:]])(-diff|binary)([[:space:]]|$)' -- ':(glob)**/.gitattributes' 2>/dev/null; then
+    echo "⚠  secret-scan: Git < 2.41 — per .gitattributes als -diff/binary markierte Dateien werden NICHT gescannt; die CI prüft sie." >&2
+  fi
+fi
+GIT_ATTR_SOURCE="$(git hash-object -t tree /dev/null)"; export GIT_ATTR_SOURCE
+
+# Merge-Commits zeigt `git log -p` ohne Zusatz nicht — siehe .githooks/pre-push.
+MERGE_OPT="--remerge-diff"
+git log -1 --remerge-diff --format= >/dev/null 2>&1 || MERGE_OPT="-m"
+
 # --- Scan ----------------------------------------------------------------------
 STATUS=0
 RESULT=""
@@ -131,7 +146,9 @@ if printf '%s' "$DETECT" | grep -Eq 'git[[:space:]]+([^|;&]*[[:space:]])?commit'
   if [ "$STATUS" -eq 0 ] && printf '%s' "$DETECT" | grep -Eq 'git[[:space:]]+([^|;&]*[[:space:]])?add'; then
     if SCAN_TMP="$(mktemp -d 2>/dev/null)"; then
       cp "$(git rev-parse --git-path index 2>/dev/null)" "$SCAN_TMP/index" 2>/dev/null || true
-      if GIT_INDEX_FILE="$SCAN_TMP/index" git add -A >/dev/null 2>&1; then
+      # Ohne die ausgeblendeten Attribute: `git add` braucht sie für seine
+      # Filter — sonst landeten LFS-Dateien in voller Größe im Objektspeicher.
+      if (unset GIT_ATTR_SOURCE; GIT_INDEX_FILE="$SCAN_TMP/index" git add -A) >/dev/null 2>&1; then
         RESULT="$(GIT_INDEX_FILE="$SCAN_TMP/index" gitleaks git --staged --no-banner --redact --ignore-gitleaks-allow ${CONFIG_OPT:+"$CONFIG_OPT"} . 2>&1)" || STATUS=$?
       else
         echo "secret-scan: 'git add' erkannt, aber der Probe-Index ließ sich nicht füllen — neu hinzugefügte Dateien sind NICHT gescannt. Es trägt .githooks/pre-commit." >&2
@@ -150,11 +167,11 @@ else
     RANGE="origin/main..HEAD"
   fi
   if [ -n "$RANGE" ] && [ -n "$(git rev-list "$RANGE" 2>/dev/null | head -1)" ]; then
-    RESULT="$(gitleaks git --no-banner --redact --ignore-gitleaks-allow ${CONFIG_OPT:+"$CONFIG_OPT"} --log-opts "$RANGE" . 2>&1)" || STATUS=$?
+    RESULT="$(gitleaks git --no-banner --redact --ignore-gitleaks-allow ${CONFIG_OPT:+"$CONFIG_OPT"} --log-opts="$MERGE_OPT $RANGE" . 2>&1)" || STATUS=$?
   elif [ -z "$RANGE" ]; then
     # Kein Upstream und kein origin/main (typisch: allererster Push eines
     # frischen Repos) -> gesamte lokale Historie scannen statt gar nicht.
-    RESULT="$(gitleaks git --no-banner --redact --ignore-gitleaks-allow ${CONFIG_OPT:+"$CONFIG_OPT"} . 2>&1)" || STATUS=$?
+    RESULT="$(gitleaks git --no-banner --redact --ignore-gitleaks-allow ${CONFIG_OPT:+"$CONFIG_OPT"} --log-opts="$MERGE_OPT --full-history --all" . 2>&1)" || STATUS=$?
   fi
 fi
 

@@ -71,12 +71,12 @@ jobs:
       - name: Kern vergleichen
         run: |
           set -euo pipefail
-          # core.hooksPath lebt in .git/config und wird nicht mitversioniert —
-          # ein frischer Checkout hat sie nie. --diff wertet das (zu Recht) als
+          # .git/hooks wird nicht mitversioniert — in einem frischen Checkout
+          # sind die Git-Hooks nie installiert. --diff wertet das (zu Recht) als
           # Befund, hier wäre es aber immer ein Falsch-Positiv: ob der Hook auf
           # der Maschine eines Menschen verdrahtet ist, kann die CI nicht sehen.
-          # Lokal zieht session-start.sh die Verdrahtung bei jedem Start nach.
-          [ -f .githooks/pre-commit ] && git config core.hooksPath .githooks
+          # Lokal zieht session-start.sh die Hooks bei jedem Start nach.
+          [ -f .githooks/pre-commit ] && bash "$RUNNER_TEMP/template/.githooks/install.sh" .
           TPL_V="$(cat "$RUNNER_TEMP/template/VERSION" 2>/dev/null || echo "unbekannt")"
           PRJ_V="$(cat .claude/TEMPLATE_VERSION 2>/dev/null || echo "unbekannt (nie gestempelt)")"
           echo "Version: Template $TPL_V — Projekt $PRJ_V" | tee -a "$GITHUB_STEP_SUMMARY"

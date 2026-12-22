@@ -116,13 +116,17 @@ in einer PROJEKT-Datei bzw. in der Git-Config steht — beide Modi melden das:
 | Was | Verdrahtung | Verhalten |
 |---|---|---|
 | `.claude/hooks/*.sh` | `.claude/settings.json` | wird **gemeldet**, nie automatisch geändert (dort stehen projekteigene Permissions) |
-| `.githooks/pre-commit` | `git config core.hooksPath` | wird von `--update` **und** von `session-start.sh` gesetzt, sofern noch nichts konfiguriert ist; ein eigener Wert bleibt unangetastet und wird nur gemeldet |
+| `.githooks/pre-commit`, `pre-push` | Kopie in `.git/hooks` | `.githooks/install.sh` legt sie an und hält sie aktuell; aufgerufen von `setup.sh`, `--update` **und** `session-start.sh`. Ein eigener Hook oder ein eigenes `core.hooksPath` bleibt unangetastet und wird nur gemeldet |
 
-`core.hooksPath` steht in `.git/config` und wird **nicht** mitversioniert — nach
-jedem frischen Klon fehlt sie wieder. Deshalb zieht `session-start.sh` sie bei
-jedem Session-Start nach, genau wie fehlende `node_modules` oder ein leeres
-`.venv`. Ohne das wäre es ein manueller Schritt pro Rechner und pro Klon, den
-zuverlässig niemand macht.
+`.git/hooks` wird **nicht** mitversioniert — nach jedem frischen Klon fehlen die
+Kopien wieder. Deshalb zieht `session-start.sh` sie bei jedem Session-Start
+nach, genau wie fehlende `node_modules` oder ein leeres `.venv`. Ohne das wäre
+es ein manueller Schritt pro Rechner und pro Klon, den zuverlässig niemand macht.
+
+Warum kein `core.hooksPath=.githooks` (so war es bis 1.1.0): Git führte damit
+jeden Hook aus dem Arbeitsbaum aus. Ein fremder PR mit einem
+`.githooks/post-checkout` lief beim bloßen Auschecken auf deinem Rechner.
+Bestehende Klone stellt `install.sh` automatisch um.
 
 Ein Hook, der im Verzeichnis liegt, aber nie aufgerufen wird, ist der
 gefährlichste Zustand — das Projekt sieht geschützt aus und ist es nicht.
@@ -157,7 +161,7 @@ Beantwortet die Frage „ist dieses Projekt wirklich geschützt?" in einem
 Lauf — je Schicht `ok`/`fehlt`, mit konkretem Behebungsbefehl:
 
 1. gitleaks installiert
-2. `core.hooksPath` zeigt auf `.githooks`
+2. `pre-commit`/`pre-push` sind in `.git/hooks` installiert und aktuell
 3. jeder Hook in `.claude/hooks/` ist in `settings.json` verdrahtet
 4. `CLAUDE.md` ohne unbefüllte Platzhalter
 5. `.github/workflows/ci.yml` existiert
@@ -200,14 +204,15 @@ docs/requirements-status.md      # zentrale Roadmap: Punkte mit Status + Akzepta
 │   ├── fix/SKILL.md             # /fix — Fast Lane für Bugfixes (Regressionstest + minimaler Fix)
 │   └── bootstrap/SKILL.md       # /bootstrap — richtet Lint-/Test-Gates in neuen Projekten ein
 └── hooks/
-    ├── session-start.sh         # SessionStart-Hook: fehlende Deps + core.hooksPath (v. a. Web-Sessions)
+    ├── session-start.sh         # SessionStart-Hook: fehlende Deps + Git-Hooks (v. a. Web-Sessions)
     ├── verify.sh                # Stop-Hook: Lint/Typecheck/Tests, Stack-Autoerkennung (Node/uv/pip)
     ├── verify-project.sh        # Gate DIESES Repos (Selbsttest + shellcheck) — wird NICHT kopiert
     ├── secret-scan.sh           # PreToolUse-Hook: gitleaks vor git commit/push
-    └── protect-secrets.sh       # PreToolUse-Hook: blockt Edit/Write auf .env-/Secret-Dateien
+    └── protect-secrets.sh       # PreToolUse-Hook: blockt Edit/Write/NotebookEdit auf .env-/Secret-Dateien
 .githooks/
 ├── pre-commit                   # gitleaks-Scan bei jedem Commit (auch ohne Claude)
 ├── pre-push                     # gitleaks-Scan über die Push-Ranges (fängt --no-verify-Commits)
+├── install.sh                   # kopiert beide nach .git/hooks (läuft automatisch beim Session-Start)
 └── README.md                    # Aktivierung + Schichtenübersicht für dieses Verzeichnis
 .gitignore                       # .env, Deps, Build-Artefakte, settings.local.json
 .gitleaks.toml                   # Default-Ruleset + Platzhalter-Allowlist
@@ -283,7 +288,7 @@ werden direkt gefixt, ganz ohne Skill.
 | Schicht | greift |
 |---------|--------|
 | `permissions.deny` in `settings.json` | blockt direkte Lesezugriffe von Claude auf `.env`-Dateien/Keys (Best-Effort, keine Garantie) |
-| Claude-Hook `protect-secrets.sh` | blockt Schreibzugriffe (Edit/Write) von Claude auf dieselben Dateien — Vorlagen wie `.env.example` bleiben editierbar |
+| Claude-Hook `protect-secrets.sh` | blockt Schreibzugriffe (Edit/Write/NotebookEdit) von Claude auf dieselben Dateien — Vorlagen wie `.env.example` bleiben editierbar |
 | Claude-Hook `secret-scan.sh` | bevor Claude committet/pusht |
 | Git-Hook `.githooks/pre-commit` | bei jedem lokalen Commit (auch ohne Claude) |
 | Git-Hook `.githooks/pre-push` | bei jedem lokalen Push — scannt die exakten Commit-Ranges des Pushs; fängt auch git-Aliasse, Skript-Pushes und `--no-verify`-Commits |
@@ -295,7 +300,7 @@ werden direkt gefixt, ganz ohne Skill.
 Die Hooks sind das Produkt dieses Repos — und Shellskripte gehen leise kaputt.
 `tests/hook-selftest.sh` prüft deshalb die Exit-Code-Verträge von
 `protect-secrets.sh`, `verify.sh`, `secret-scan.sh`, `session-start.sh`,
-`.githooks/pre-commit` und `.githooks/pre-push` gegen Wegwerf-Fixtures, dazu die CI-Aktivierung von
+`.githooks/pre-commit`, `.githooks/pre-push` und `.githooks/install.sh` gegen Wegwerf-Fixtures, dazu die CI-Aktivierung von
 `setup.sh` (Node/uv/pip, nie überschreiben) und per Struktur-Check, dass die
 tragenden Regeln der Agenten-Dateien (Verdict-Schema, SRP-Prüfpunkt,
 Pipeline-Gates) nicht versehentlich wegeditiert wurden — das *Verhalten* der

@@ -9,6 +9,7 @@ secrets/
 *.pfx
 id_rsa*
 id_ed25519*
+id_ecdsa*
 credentials*.json
 service-account*.json
 # .npmrc/.pypirc/.netrc können Auth-Tokens enthalten. Braucht ein Projekt eine
@@ -16,6 +17,13 @@ service-account*.json
 .npmrc
 .pypirc
 .netrc
+.git-credentials
+# .envrc (direnv) und Terraform-Variablen/-State enthalten oft Klartext-Secrets.
+# Committet ein Projekt sie bewusst ohne Secrets, die Zeile gezielt entfernen.
+.envrc
+*.tfvars
+*.tfstate
+*.tfstate.*
 
 # Lokale Claude-Code-Einstellungen (nur die geteilte settings.json committen)
 .claude/settings.local.json
