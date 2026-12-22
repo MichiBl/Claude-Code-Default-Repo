@@ -50,7 +50,8 @@ docs/requirements-status.md # Roadmap-Vorlage (wird mitkopiert)
 - **Bash 3.2 kompatibel** (macOS-Standard-Bash). Keine assoziativen Arrays,
   kein `${var,,}`, keine leeren Array-Expansionen unter `set -u`. Zu den
   bekannten Fallen stehen bereits Kommentare im Code — lies sie, bevor du sie
-  umschreibst. `shellcheck` prüft das NICHT.
+  umschreibst. `shellcheck` prüft das NICHT, nur der
+  macOS-Job in `hook-selftest.yml`.
 - **Keine neuen Laufzeit-Abhängigkeiten.** Erlaubt: bash, git, coreutils,
   optional `gitleaks` und `python3`/`python` — beide nur mit Fallback, nie als
   Voraussetzung. Kein `jq`, keine neuen Sprach-Runtimes, keine npm-/pip-Pakete
@@ -249,7 +250,8 @@ plus Assertion, also `/fix`-Format. Was immer gilt:
 - `secret-scan.yml` — gitleaks über die volle Historie, hartes Gate auf jedem
   PR. Der Job heißt `gitleaks (hard gate)`; das Branch-Ruleset verlangt genau
   diesen Namen.
-- `hook-selftest.yml` — shellcheck + `tests/hook-selftest.sh`. Läuft per
+- `hook-selftest.yml` — shellcheck + `tests/hook-selftest.sh`, dazu derselbe
+  Selbsttest auf macOS mit der System-Bash 3.2 (ohne gitleaks). Läuft per
   Repo-Guard nur in diesem Repo.
 - `template-pin-check.yml` — wöchentlich; prüft die Action-Pins der
   `*.yml.example` gegen das höchste Upstream-Release (nach Version, nicht
