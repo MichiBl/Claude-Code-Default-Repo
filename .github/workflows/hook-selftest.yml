@@ -61,7 +61,8 @@ jobs:
         # unvertraute Abhängigkeit weniger, gleiche Begründung wie bei gitleaks
         # in secret-scan.yml.
         # ACHTUNG: shellcheck kennt kein Bash-3.2-Ziel. Die Kompatibilität, auf
-        # die dieses Repo festgelegt ist, prüft dieser Step NICHT.
+        # die dieses Repo festgelegt ist, prüft dieser Step NICHT — das macht
+        # der Job selftest-macos.
         run: |
           set -euo pipefail
           sudo apt-get update -qq
@@ -75,3 +76,31 @@ jobs:
 
       - name: Run hook selftest
         run: ./tests/hook-selftest.sh
+
+  # Die Skripte sind auf Bash 3.2 festgelegt, die Standard-Bash von macOS. Auf
+  # Ubuntu (Bash 5) fällt ein Verstoß nicht auf, und shellcheck kennt kein
+  # 3.2-Ziel — bisher merkte es erst ein Mensch am Mac. Dazu kommen die
+  # BSD-Varianten von sed, cp und mktemp.
+  # Ohne gitleaks: dessen Tests überspringt der Selbsttest hier sichtbar, der
+  # Job oben führt sie aus. Es geht um die Shell, nicht um den Scanner.
+  selftest-macos:
+    name: hook selftest (macOS, Bash 3.2)
+    if: github.repository == 'MichiBl/Claude-Code-Default-Repo'
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        # actions/checkout v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+
+      - name: Run hook selftest (System-Bash)
+        run: |
+          set -euo pipefail
+          # /bin nach vorn, damit auch `env bash` und `bash <skript>` die
+          # System-Bash treffen und keine per Homebrew installierte.
+          export PATH="/bin:$PATH"
+          bash --version | head -n 1
+          # Sonst wäre der Job nach einem Image-Wechsel grün, ohne 3.2 zu prüfen.
+          bash -c '[ "${BASH_VERSINFO[0]}.${BASH_VERSINFO[1]}" = "3.2" ]' \
+            || { echo "::error::Keine Bash 3.2 — dieser Job prüft nicht, was er soll."; exit 1; }
+          bash ./tests/hook-selftest.sh
